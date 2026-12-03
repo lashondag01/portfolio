@@ -1,0 +1,57 @@
+
+name: Portfolio Notifications
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test-notification:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Test GoatCounter and ntfy
+        env:
+          GOATCOUNTER_API_KEY: ${{ secrets.GOATCOUNTER_API_KEY }}
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import json
+          import urllib.request
+          import urllib.parse
+
+          api = "https://lashondag.goatcounter.com/api/v0/stats/total"
+
+          request = urllib.request.Request(
+              api,
+              headers={
+                  "Authorization": "Bearer " + os.environ["GOATCOUNTER_API_KEY"],
+                  "Accept": "application/json"
+              }
+          )
+
+          with urllib.request.urlopen(request, timeout=30) as response:
+              stats = json.load(response)
+
+          print("GoatCounter connection successful.")
+
+          topic = urllib.parse.quote(os.environ["NTFY_TOPIC"], safe="")
+
+          notification = urllib.request.Request(
+              "https://ntfy.sh/" + topic,
+              data=b"Your portfolio analytics and phone notifications are connected.",
+              headers={
+                  "Title": "Portfolio Notification Test",
+                  "Priority": "default",
+                  "Tags": "white_check_mark"
+              },
+              method="POST"
+          )
+
+          with urllib.request.urlopen(notification, timeout=30) as response:
+              print("Phone notification sent successfully.")
+          PY
