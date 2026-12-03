@@ -71,7 +71,8 @@ jobs:
           if result.get("more"):
               raise RuntimeError("Additional results require pagination.")
 
-          names = {
+                names = {
+              "/portfolio": "Portfolio Homepage",
               "/portfolio/": "Portfolio Homepage",
               "/portfolio/index.html": "Portfolio Homepage",
               "/portfolio/systems.html": "Enterprise Systems Analysis",
