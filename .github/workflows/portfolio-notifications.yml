@@ -3,17 +3,31 @@ name: Portfolio Notifications
 
 on:
   workflow_dispatch:
+  schedule:
+    - cron: '3-59/5 * * * *'
 
 permissions:
   contents: read
 
+concurrency:
+  group: portfolio-notifications
+  cancel-in-progress: false
+
 jobs:
-  test-notification:
+  monitor-portfolio:
     runs-on: ubuntu-latest
     timeout-minutes: 5
 
     steps:
-      - name: Test GoatCounter and ntfy
+      - name: Restore previous activity
+        uses: actions/cache/restore@v4
+        with:
+          path: portfolio-state.json
+          key: portfolio-state-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            portfolio-state-
+
+      - name: Check activity and send notifications
         env:
           GOATCOUNTER_API_KEY: ${{ secrets.GOATCOUNTER_API_KEY }}
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
@@ -23,9 +37,24 @@ jobs:
           import json
           import urllib.request
           import urllib.parse
-          import urllib.error
+          from datetime import datetime, timezone, timedelta
+          from pathlib import Path
 
-          api = "https://lashondag.goatcounter.com/api/v0/stats/hits"
+          state_file = Path("portfolio-state.json")
+
+          now = datetime.now(timezone.utc)
+          start = (now - timedelta(days=2)).replace(
+              hour=0, minute=0, second=0, microsecond=0
+          )
+
+          base = "https://lashondag.goatcounter.com"
+          params = {
+              "start": start.isoformat(),
+              "end": now.isoformat(),
+              "limit": 100
+          }
+
+          api = base + "/api/v0/stats/hits?" + urllib.parse.urlencode(params)
 
           request = urllib.request.Request(
               api,
@@ -36,33 +65,110 @@ jobs:
               }
           )
 
-          try:
-              with urllib.request.urlopen(request, timeout=30) as response:
-                  stats = json.load(response)
-                  print("GoatCounter connection successful.")
-          except urllib.error.HTTPError as error:
-              print(f"GoatCounter API failed: HTTP {error.code}")
-              raise SystemExit(1)
+          with urllib.request.urlopen(request, timeout=30) as response:
+              result = json.load(response)
 
-          topic = urllib.parse.quote(
-              os.environ["NTFY_TOPIC"].strip(), safe=""
-          )
+          if result.get("more"):
+              raise RuntimeError("Additional results require pagination.")
 
-          notification = urllib.request.Request(
-              "https://ntfy.sh/" + topic,
-              data=b"Your portfolio analytics and phone notifications are connected.",
-              headers={
-                  "Title": "Portfolio Notification Test",
-                  "Priority": "default",
-                  "Tags": "white_check_mark"
-              },
-              method="POST"
-          )
+          names = {
+              "/portfolio/": "Portfolio Homepage",
+              "/portfolio/index.html": "Portfolio Homepage",
+              "/portfolio/systems.html": "Enterprise Systems Analysis",
+              "/portfolio/implementation.html": "Technology Implementation",
+              "/portfolio/automation.html": "Workflow Automation",
+              "/portfolio/analytics.html": "Executive Analytics",
+              "/portfolio/growth.html": "Business Growth Analytics",
+              "/portfolio/case-studies.html": "Professional Case Studies"
+          }
 
-          try:
-              with urllib.request.urlopen(notification, timeout=30) as response:
-                  print("Phone notification sent successfully.")
-          except urllib.error.HTTPError as error:
-              print(f"ntfy notification failed: HTTP {error.code}")
-              raise SystemExit(1)
+          current = {}
+          labels = {}
+
+          for hit in result["hits"]:
+              path = hit.get("path", "")
+              event = hit.get("event", False)
+
+              normalized = path.lower().strip("/")
+
+              if event and normalized.endswith("resume-download"):
+                  label = "Resume download clicks"
+              elif event and normalized.endswith("sql-download"):
+                  label = "SQL download clicks"
+              elif not event and path in names:
+                  label = names[path]
+              else:
+                  continue
+
+              for stat in hit.get("stats") or []:
+                  key = f"{path}|{event}|{stat['day']}"
+                  current[key] = int(stat.get("daily", 0))
+                  labels[key] = label
+
+          if not state_file.exists():
+              state_file.write_text(json.dumps(current))
+              print("Initial activity baseline saved.")
+              print("Historical activity will not trigger alerts.")
+              raise SystemExit(0)
+
+          previous = json.loads(state_file.read_text())
+          changes = {}
+
+          for key, count in current.items():
+              old_count = int(previous.get(key, 0))
+              increase = max(0, count - old_count)
+
+              if increase:
+                  label = labels[key]
+                  changes[label] = changes.get(label, 0) + increase
+
+          if changes:
+              message = "\n".join(
+                  f"{label}: +{count}"
+                  for label, count in changes.items()
+              )
+
+              topic = urllib.parse.quote(
+                  os.environ["NTFY_TOPIC"].strip(),
+                  safe=""
+              )
+
+              notification = urllib.request.Request(
+                  "https://ntfy.sh/" + topic,
+                  data=message.encode("utf-8"),
+                  headers={
+                      "Title": "New Portfolio Activity",
+                      "Priority": "default",
+                      "Tags": "chart_with_upwards_trend",
+                      "Click": base + "/"
+                  },
+                  method="POST"
+              )
+
+              try:
+                  with urllib.request.urlopen(notification, timeout=30):
+                      print("Activity notification sent.")
+              except Exception:
+                  raise RuntimeError("ntfy delivery failed.") from None
+          else:
+              print("No new portfolio activity.")
+
+          updated = {
+              key: max(count, int(previous.get(key, 0)))
+              for key, count in current.items()
+          }
+
+          cutoff = (now - timedelta(days=4)).date().isoformat()
+
+          for key, count in previous.items():
+              if key.rsplit("|", 1)[-1] >= cutoff:
+                  updated.setdefault(key, count)
+
+          state_file.write_text(json.dumps(updated))
           PY
+
+      - name: Save activity checkpoint
+        uses: actions/cache/save@v4
+        with:
+          path: portfolio-state.json
+          key: portfolio-state-${{ github.run_id }}-${{ github.run_attempt }}
