@@ -1,4 +1,3 @@
-
 name: Portfolio Notifications
 
 on:
@@ -17,7 +16,6 @@ jobs:
   monitor-portfolio:
     runs-on: ubuntu-latest
     timeout-minutes: 5
-
     steps:
       - name: Restore previous activity
         uses: actions/cache/restore@v4
@@ -26,161 +24,139 @@ jobs:
           key: portfolio-state-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             portfolio-state-
-
       - name: Check activity and send notifications
         env:
           GOATCOUNTER_API_KEY: ${{ secrets.GOATCOUNTER_API_KEY }}
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
         run: |
           python3 - <<'PY'
-          import os
-          import json
-          import urllib.request
-          import urllib.parse
+          import os, json, hmac, hashlib
           from datetime import datetime, timezone, timedelta
           from pathlib import Path
-
-          state_file = Path("portfolio-state.json")
+          from urllib.request import Request, urlopen
+          from urllib.parse import urlencode, quote
+          from urllib.error import HTTPError
+          
+          base = 'https://lashondag.goatcounter.com'
+          token = os.environ['GOATCOUNTER_API_KEY'].strip()
+          topic = os.environ['NTFY_TOPIC'].strip()
+          if not token or not topic:
+              raise RuntimeError('Required repository secrets are missing.')
+          state = Path('portfolio-state.json')
+          previous = json.loads(state.read_text()) if state.exists() else {}
           now = datetime.now(timezone.utc)
-
-          start = (now - timedelta(days=2)).replace(
-              hour=0, minute=0, second=0, microsecond=0
-          )
-
-          end = now.replace(
-              minute=0, second=0, microsecond=0
-          ) + timedelta(hours=1)
-
-          base = "https://lashondag.goatcounter.com"
-
-          params = {
-              "start": start.isoformat(),
-              "end": end.isoformat(),
-              "limit": 100
-          }
-
-          api = base + "/api/v0/stats/hits?" + urllib.parse.urlencode(params)
-
-          request = urllib.request.Request(
-              api,
-              headers={
-                  "Authorization": "Bearer " + os.environ["GOATCOUNTER_API_KEY"].strip(),
-                  "Content-Type": "application/json",
-                  "Accept": "application/json"
-              }
-          )
-
-          with urllib.request.urlopen(request, timeout=30) as response:
-              result = json.load(response)
-
-          print("GoatCounter connection successful.")
-
-          if result.get("more"):
-              raise RuntimeError("Additional results require pagination.")
-
+          midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
+          end = now.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)
+          start = midnight - timedelta(days=2)
+          
+          def fetch(endpoint, field, a, b):
+              offset = 0
+              while True:
+                  query = urlencode(dict(start=a.isoformat(), end=b.isoformat(), limit=100, offset=offset))
+                  req = Request(base + '/api/v0/stats/' + endpoint + '?' + query, headers={
+                      'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json', 'Accept': 'application/json'})
+                  try:
+                      with urlopen(req, timeout=25) as response:
+                          data = json.load(response)
+                  except HTTPError as error:
+                      raise RuntimeError(f'GoatCounter {endpoint}: HTTP {error.code}') from None
+                  rows = data[field]
+                  yield from rows
+                  if not data.get('more'):
+                      break
+                  if not rows or offset >= 10000:
+                      raise RuntimeError('Unexpected statistics pagination.')
+                  offset += len(rows)
+          
           names = {
-              "/portfolio": "Portfolio Homepage",
-              "/portfolio/index.html": "Portfolio Homepage",
-              "/portfolio/systems.html": "Enterprise Systems Analysis",
-              "/portfolio/implementation.html": "Technology Implementation",
-              "/portfolio/automation.html": "Workflow Automation",
-              "/portfolio/analytics.html": "Executive Analytics",
-              "/portfolio/growth.html": "Business Growth Analytics",
-              "/portfolio/case-studies.html": "Professional Case Studies"
+              '/portfolio': 'Portfolio Homepage',
+              '/portfolio/index.html': 'Portfolio Homepage',
+              '/portfolio/systems.html': 'Enterprise Systems Analysis',
+              '/portfolio/implementation.html': 'Technology Implementation',
+              '/portfolio/automation.html': 'Workflow Automation',
+              '/portfolio/analytics.html': 'Executive Analytics',
+              '/portfolio/growth.html': 'Business Growth Analytics',
+              '/portfolio/case-studies.html': 'Professional Case Studies',
           }
-
-          current = {}
-          labels = {}
-
-          for hit in result["hits"]:
-              path = hit.get("path", "").rstrip("/")
-              event = hit.get("event", False)
-              normalized = path.lower().strip("/")
-
-              if event and normalized.endswith("resume-download"):
-                  label = "Resume download clicks"
-              elif event and normalized.endswith("sql-download"):
-                  label = "SQL download clicks"
+          current, labels = {}, {}
+          
+          def record(key, section, label, count):
+              current[key] = current.get(key, 0) + int(count)
+              labels[key] = (section, label)
+          
+          for hit in fetch('hits', 'hits', start, end):
+              path = hit['path'].rstrip('/')
+              event = bool(hit.get('event', False))
+              if event and path.lower().endswith('resume-download'):
+                  section, label = 'Download activity', 'Resume download clicks'
+              elif event and path.lower().endswith('sql-download'):
+                  section, label = 'Download activity', 'SQL download clicks'
               elif not event and path in names:
-                  label = names[path]
+                  section, label = 'Page activity', names[path]
               else:
                   continue
-
-              for stat in hit.get("stats") or []:
-                  key = f"{path}|{event}|{stat['day']}"
-                  count = int(stat.get("daily", 0))
-                  current[key] = current.get(key, 0) + count
-                  labels[key] = label
-
-          print(f"Monitored activity records: {len(current)}")
-          print(f"Current monitored count: {sum(current.values())}")
-
-          if not state_file.exists():
-              state_file.write_text(json.dumps(current))
-              print("Initial activity baseline saved.")
-              raise SystemExit(0)
-
-          previous = json.loads(state_file.read_text())
-
-          print("Previous activity checkpoint restored.")
-          print(f"Previous monitored count: {sum(previous.values())}")
-
+              for stat in hit.get('stats') or []:
+                  record(f"{path}|{event}|{stat['day']}", section, label, stat['daily'])
+          
+          # Query each UTC day separately to avoid artificial count changes as the window rolls.
+          # Store only keyed hashes of campaign/referral identifiers, not their names, in the cache.
+          for endpoint, section in [('campaigns', 'Campaign activity'), ('toprefs', 'Referral activity')]:
+              for days_ago in (2, 1, 0):
+                  day = midnight - timedelta(days=days_ago)
+                  stop = min(day + timedelta(days=1), end)
+                  for row in fetch(endpoint, 'stats', day, stop):
+                      if endpoint == 'toprefs' and row.get('ref_scheme') == 'c':
+                          continue
+                      name = str(row.get('name') or '(unknown)')
+                      if endpoint == 'toprefs' and name in ('(unknown)', '(direct)', 'Direct'):
+                          continue
+                      identity = str(row.get('id') or name)
+                      digest = hmac.new(token.encode(), (endpoint + ':' + identity).encode(), hashlib.sha256).hexdigest()
+                      record(f"{endpoint}|{digest}|{day.date()}", section, name, row['count'])
+          
           changes = {}
-
           for key, count in current.items():
-              old_count = int(previous.get(key, 0))
-              increase = max(0, count - old_count)
-
+              section, label = labels[key]
+              # Keep the existing page checkpoint; establish new category baselines once.
+              if not state.exists() or (section in ('Campaign activity', 'Referral activity') and not previous.get('_enhanced_v1')):
+                  continue
+              increase = max(0, count - int(previous.get(key, 0)))
               if increase:
-                  label = labels[key]
-                  changes[label] = changes.get(label, 0) + increase
-
+                  changes.setdefault(section, {})
+                  changes[section][label] = changes[section].get(label, 0) + increase
+          
           if changes:
-              message = "\n".join(
-                  f"{label}: +{count}"
-                  for label, count in changes.items()
-              )
-
-              topic = urllib.parse.quote(
-                  os.environ["NTFY_TOPIC"].strip(),
-                  safe=""
-              )
-
-              notification = urllib.request.Request(
-                  "https://ntfy.sh/" + topic,
-                  data=message.encode("utf-8"),
-                  headers={
-                      "Title": "New Portfolio Activity",
-                      "Priority": "default",
-                      "Tags": "chart_with_upwards_trend",
-                      "Click": base + "/"
-                  },
-                  method="POST"
-              )
-
+              lines = []
+              for section in ('Campaign activity', 'Page activity', 'Download activity', 'Referral activity'):
+                  if section in changes:
+                      lines.append(section)
+                      for label, increase in sorted(changes[section].items()):
+                          lines.append(f'{label[:160]}: +{increase}')
+                      lines.append('')
+              message = '\n'.join(lines).strip()
+              # ntfy's normal message size is limited; retain highest-priority sections first.
+              raw = message.encode('utf-8')
+              if len(raw) > 3800:
+                  message = raw[:3700].decode('utf-8', errors='ignore') + '\nMore activity: see GoatCounter.'
+              req = Request('https://ntfy.sh/' + quote(topic, safe=''), data=message.encode(), method='POST', headers={
+                  'Title': 'New Portfolio Activity', 'Priority': 'default', 'Tags': 'chart_with_upwards_trend', 'Click': base + '/'})
               try:
-                  with urllib.request.urlopen(notification, timeout=30):
-                      print("Activity notification sent.")
+                  with urlopen(req, timeout=25):
+                      print('Activity notification sent.')
               except Exception:
-                  raise RuntimeError("ntfy delivery failed.") from None
+                  raise RuntimeError('ntfy delivery failed.') from None
           else:
-              print("No new portfolio activity.")
-
-          updated = {
-              key: max(count, int(previous.get(key, 0)))
-              for key, count in current.items()
-          }
-
-          cutoff = (now - timedelta(days=4)).date().isoformat()
-
-          for key, count in previous.items():
-              if key.rsplit("|", 1)[-1] >= cutoff:
-                  updated.setdefault(key, count)
-
-          state_file.write_text(json.dumps(updated))
-          print("Activity checkpoint updated.")
+              print('No new monitored activity.')
+          if not previous.get('_enhanced_v1'):
+              print('Campaign and referral baselines established; historical counts excluded.')
+          cutoff = start.date().isoformat()
+          updated = {k: v for k, v in previous.items() if '|' in k and k.rsplit('|', 1)[-1] >= cutoff}
+          for key, count in current.items():
+              updated[key] = max(count, int(updated.get(key, 0)))
+          updated['_enhanced_v1'] = True
+          state.write_text(json.dumps(updated))
+          print('Activity checkpoint updated.')
           PY
-
       - name: Save activity checkpoint
         uses: actions/cache/save@v4
         with:
