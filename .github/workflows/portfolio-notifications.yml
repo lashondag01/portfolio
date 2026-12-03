@@ -52,18 +52,26 @@ jobs:
           def fetch(endpoint, field, a, b):
               offset = 0
               while True:
-                  query = urlencode(dict(start=a.isoformat(), end=b.isoformat(), limit=100, offset=offset))
+                  params = dict(start=a.isoformat(), end=b.isoformat(), limit=100)
+                  if offset and endpoint != "hits":
+                      params["offset"] = offset
+                  query = urlencode(params)
                   req = Request(base + '/api/v0/stats/' + endpoint + '?' + query, headers={
                       'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json', 'Accept': 'application/json'})
                   try:
                       with urlopen(req, timeout=25) as response:
                           data = json.load(response)
                   except HTTPError as error:
-                      raise RuntimeError(f'GoatCounter {endpoint}: HTTP {error.code}') from None
+                      detail = error.read(2048).decode('utf-8', errors='replace')
+                      # Do not print credentials or raw server responses in public logs.
+                      hints = [word for word in ('offset', 'limit', 'start', 'end', 'pagination') if word in detail.lower()]
+                      raise RuntimeError(f'GoatCounter {endpoint}: HTTP {error.code}; parameter hints: {hints}') from None
                   rows = data[field]
                   yield from rows
                   if not data.get('more'):
                       break
+                  if endpoint == 'hits':
+                      raise RuntimeError('More than 100 page records; page pagination needs a separate implementation.')
                   if not rows or offset >= 10000:
                       raise RuntimeError('Unexpected statistics pagination.')
                   offset += len(rows)
