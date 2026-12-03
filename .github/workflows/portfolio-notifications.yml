@@ -41,16 +41,21 @@ jobs:
           from pathlib import Path
 
           state_file = Path("portfolio-state.json")
-
           now = datetime.now(timezone.utc)
+
           start = (now - timedelta(days=2)).replace(
               hour=0, minute=0, second=0, microsecond=0
           )
 
+          end = now.replace(
+              minute=0, second=0, microsecond=0
+          ) + timedelta(hours=1)
+
           base = "https://lashondag.goatcounter.com"
+
           params = {
               "start": start.isoformat(),
-              "end": now.isoformat(),
+              "end": end.isoformat(),
               "limit": 100
           }
 
@@ -68,12 +73,13 @@ jobs:
           with urllib.request.urlopen(request, timeout=30) as response:
               result = json.load(response)
 
+          print("GoatCounter connection successful.")
+
           if result.get("more"):
               raise RuntimeError("Additional results require pagination.")
 
-                names = {
+          names = {
               "/portfolio": "Portfolio Homepage",
-              "/portfolio/": "Portfolio Homepage",
               "/portfolio/index.html": "Portfolio Homepage",
               "/portfolio/systems.html": "Enterprise Systems Analysis",
               "/portfolio/implementation.html": "Technology Implementation",
@@ -87,9 +93,8 @@ jobs:
           labels = {}
 
           for hit in result["hits"]:
-              path = hit.get("path", "")
+              path = hit.get("path", "").rstrip("/")
               event = hit.get("event", False)
-
               normalized = path.lower().strip("/")
 
               if event and normalized.endswith("resume-download"):
@@ -103,16 +108,23 @@ jobs:
 
               for stat in hit.get("stats") or []:
                   key = f"{path}|{event}|{stat['day']}"
-                  current[key] = int(stat.get("daily", 0))
+                  count = int(stat.get("daily", 0))
+                  current[key] = current.get(key, 0) + count
                   labels[key] = label
+
+          print(f"Monitored activity records: {len(current)}")
+          print(f"Current monitored count: {sum(current.values())}")
 
           if not state_file.exists():
               state_file.write_text(json.dumps(current))
               print("Initial activity baseline saved.")
-              print("Historical activity will not trigger alerts.")
               raise SystemExit(0)
 
           previous = json.loads(state_file.read_text())
+
+          print("Previous activity checkpoint restored.")
+          print(f"Previous monitored count: {sum(previous.values())}")
+
           changes = {}
 
           for key, count in current.items():
@@ -166,6 +178,7 @@ jobs:
                   updated.setdefault(key, count)
 
           state_file.write_text(json.dumps(updated))
+          print("Activity checkpoint updated.")
           PY
 
       - name: Save activity checkpoint
