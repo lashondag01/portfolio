@@ -52,4 +52,27 @@ nav.querySelectorAll('a').forEach(a=>a.addEventListener('click',()=>{menu.setAtt
 })();
 </script>
 <script data-goatcounter="https://lashondag.goatcounter.com/count" async src="https://gc.zgo.at/count.js"></script>
+<script>
+(function () {
+  var TOPIC = 'https://ntfy.sh/lashonda-portfolio-8k2v9q';
+  try { if (localStorage.getItem('skipgc') === 't') return; } catch (e) {} // skip your own visits
+  var p = new URLSearchParams(location.search);
+  var campaign = p.get('campaign') || p.get('utm_campaign');
+  var src = p.get('src') || p.get('utm_source');
+  if (p.get('campaign') === 'lending_precious_hands' || p.get('utm_campaign') === 'lending_precious_hands') return; // destination sends the alert
+  var label = campaign ? campaign + (src ? ' (via ' + src + ')' : '') : 'untagged visitor';
+  function send(title, msg) {
+    try {
+      fetch(TOPIC, { method: 'POST', body: msg, headers: { 'Title': title }, keepalive: true }).then(function(r){if(!r.ok) console.warn('ntfy notification failed:', r.status);}).catch(function(e){console.warn('ntfy notification failed', e);});
+    } catch (e) {}
+  }
+  // Alert when a tagged link is opened
+  if (campaign) send('Portfolio viewed', 'Opened by: ' + label);
+  // Alert when anyone downloads the resume
+  document.addEventListener('click', function (e) {
+    var a = e.target.closest && e.target.closest('a[href$="LaShonda_Graham_Resume.pdf"], a[href$="consulting_resume.pdf"], [data-goatcounter-click="resume-download"]');
+    if (a) send('Resume downloaded', 'Downloaded by: ' + label);
+  });
+})();
+</script>
 </body></html>
