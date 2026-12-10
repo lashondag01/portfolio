@@ -27,4 +27,29 @@ const menu=document.querySelector('.menu'), nav=document.querySelector('.navlink
 menu.addEventListener('click',()=>{const open=menu.getAttribute('aria-expanded')==='true';menu.setAttribute('aria-expanded',String(!open));nav.classList.toggle('open',!open);});
 nav.querySelectorAll('a').forEach(a=>a.addEventListener('click',()=>{menu.setAttribute('aria-expanded','false');nav.classList.remove('open');}));
 
-</script></body></html>
+</script><script>
+(function(){
+ const q=new URLSearchParams(location.search);
+ let context={};
+ try {context=JSON.parse(sessionStorage.getItem('portfolioCampaign')||'{}');}catch(e){}
+ if(q.has('campaign')) context={campaign:q.get('campaign'),src:q.get('src')||''};
+ try {sessionStorage.setItem('portfolioCampaign',JSON.stringify(context));}catch(e){}
+ const campaign=context.campaign||'direct';
+ const source=context.src||'unknown';
+ function event(name){if(window.goatcounter && window.goatcounter.count) window.goatcounter.count({path:name+'/'+encodeURIComponent(campaign)+'/'+encodeURIComponent(source),title:name,event:true});}
+ window.goatcounter={path:function(p){return p+'?campaign='+encodeURIComponent(campaign)+'&src='+encodeURIComponent(source);}};
+ document.querySelectorAll('a[href]').forEach(function(a){
+ const href=a.getAttribute('href');
+ if(/^(?:index|story|systems|implementation|automation|analytics|growth|case-studies)\.html(?:#.*)?$/.test(href)&&context.campaign){const u=new URL(href,location.href);u.searchParams.set('campaign',campaign);if(context.src)u.searchParams.set('src',source);a.href=u.href;}
+ let name='';
+ if(/LaShonda_Graham_Resume\.pdf/i.test(href))name='resume-download';
+ else if(/linkedin\.com/i.test(href))name='linkedin-click';
+ else if(href.startsWith('mailto:'))name='email-click';
+ else if(/^story\.html/.test(href))name='story-click';
+ else if(/^(systems|implementation|automation|analytics|growth|case-studies)\.html/.test(href))name='project-click/'+href.split('.')[0];
+ if(name)a.addEventListener('click',function(){event(name);});
+ });
+})();
+</script>
+<script data-goatcounter="https://lashondag.goatcounter.com/count" async src="https://gc.zgo.at/count.js"></script>
+</body></html>
