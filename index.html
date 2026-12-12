@@ -61,13 +61,32 @@ nav.querySelectorAll('a').forEach(a=>a.addEventListener('click',()=>{menu.setAtt
   var src = p.get('src') || p.get('utm_source');
   if (p.get('campaign') === 'lending_precious_hands' || p.get('utm_campaign') === 'lending_precious_hands') return; // destination sends the alert
   var label = campaign ? campaign + (src ? ' (via ' + src + ')' : '') : 'untagged visitor';
+  // Approximate network location only; never retain or send the IP address.
+  var locationLookup;
+  function getApproxLocation() {
+    if (!locationLookup) {
+      locationLookup = new Promise(function(resolve) {
+        var controller = new AbortController();
+        var timer = setTimeout(function() { controller.abort(); resolve('Unknown'); }, 2500);
+        fetch('https://ipapi.co/json/', { signal: controller.signal, credentials: 'omit', referrerPolicy: 'no-referrer' })
+          .then(function(r) { if (!r.ok) throw new Error('Location unavailable'); return r.json(); })
+          .then(function(d) { resolve(d.error ? 'Unknown' : [d.region, d.country_name].filter(function(v) { return typeof v === 'string' && v.trim(); }).join(', ') || 'Unknown'); })
+          .catch(function() { resolve('Unknown'); })
+          .finally(function() { clearTimeout(timer); });
+      }).catch(function() { return 'Unknown'; });
+    }
+    return locationLookup;
+  }
   function send(title, msg) {
+    getApproxLocation().then(function(place) {
+    msg += '\nLocation (approx.): ' + place;
     try {
       fetch(TOPIC, { method: 'POST', body: msg, headers: { 'Title': title }, keepalive: true }).then(function(r){if(!r.ok) console.warn('ntfy notification failed:', r.status);}).catch(function(e){console.warn('ntfy notification failed', e);});
     } catch (e) {}
+    });
   }
-  // Alert when a tagged link is opened
-  if (campaign) send('Portfolio viewed', 'Opened by: ' + label);
+  // Alert when the portfolio is opened
+  send('Portfolio viewed', 'Opened by: ' + label);
   // Alert when anyone downloads the resume
   document.addEventListener('click', function (e) {
     var a = e.target.closest && e.target.closest('a[href$="LaShonda_Graham_Resume.pdf"], a[href$="consulting_resume.pdf"], [data-goatcounter-click="resume-download"]');
@@ -75,4 +94,5 @@ nav.querySelectorAll('a').forEach(a=>a.addEventListener('click',()=>{menu.setAtt
   });
 })();
 </script>
+<p style="font-size:0.75rem;text-align:center;margin:12px auto;max-width:760px;padding:0 16px;">Privacy: This site uses GoatCounter analytics and ipapi.co to estimate your state/region and country from your network IP for visit alerts via ntfy. The alert does not include your IP address or precise location.</p>
 </body></html>
